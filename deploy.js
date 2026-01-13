@@ -32,6 +32,9 @@ const flags={
     ssh_cmd:true,
     sshCmd:true,
     files:true,
+    dst:true,
+    depsFiles:true,
+    depsDst:true,
     deployDeps:true,
     help:false,
     skipMain:false,
@@ -57,9 +60,12 @@ function help() {
     console.log('--rsyncFlags',"Extra flags to add to rsync.")
     console.log('--skipRsync',"Skip deploying files with rsync. Only run ssh-commands, if any.")
     console.log('--deployDeps <deps>',"Deploys dependencies specified in config. Argument is either 'all' or a comma-separated list of dependencies to deploy.")
-    console.log('--sshCmd',"Command to run remotely after rsync.")
-    console.log('--files',"Files to deploy. Overrides config file and any skipped files.")
-    console.log('--depSsh',"Command to run remotely after deploying dependency.")
+    console.log('--sshCmd <cmd>',"Command to run remotely after rsync.")
+    console.log('--files <files>',"Files to deploy. Overrides config file and any skipped files.")
+    console.log('--dst <dst>',"Destination directory. Overrides config file.")
+    console.log('--depsFiles <files>',"Files to deploy for deps. Overrides config file and any skipped files.")
+    console.log('--depsDst <d>',"Destination for deps. Overrides config file.")
+    console.log('--depSsh <cmd>',"Command to run remotely after deploying dependency.")
     console.log('--depsOnly',"Only deploy dependencies, ignore current directory.")
     console.log('--depsGit <cmd>',"Run git command on deps.")
     console.log('--delete',"Delete files from the receiving side that aren't on the sending side.")
@@ -121,7 +127,7 @@ export async function deploy({args, options, callback, baseDir,gitOptions=defaul
     if(templConfig.port) shell+=` -p ${templConfig.port}`
     if(templConfig.sshId) shell+=` -i ${templConfig.sshId}`
     const app = templConfig.app
-    const dstDir=templConfig.dst?.replace('{{app_dir}}',app) || `app_${app}/`
+    const dstDir=options.dst||templConfig.dst?.replace('{{app_dir}}',app) || `app_${app}/`
     const user=templConfig.user??(app?`user_${app}`:'')
     const host=templConfig.host
 
@@ -139,11 +145,15 @@ export async function deploy({args, options, callback, baseDir,gitOptions=defaul
             const depBase=baseDir+'/'+dep
             try {
                 const dep_options = Object.assign({},config,(await import(depBase+'/.templ.mjs')).default?.options)
-                const dstDir=dep_options.dst || dep.replace('../','')
+                let dstDir=dep_options.dst || dep.replace('../','')
+                let depsDst=options.depsDst||config.options.depsDst
+                if(depsDst) dstDir = depsDst+'/'+dstDir
                 dep += '/'
                 const dir=dep+(dep_options?.dir||'dist')
-                const exclude=dep_options?.exclude //?.map(exc=>dep+exc)
-                const files=dep_options.files
+                let exclude=dep_options?.exclude //?.map(exc=>dep+exc)
+                const files=options.depsFiles?.split(',') || dep_options.files
+                // If files are given as option, don't exclude anything
+                if(options.depsFiles) exclude=[]
 
                 await deploy_dir(options,dir,exclude,files,shell,dstDir,user,host)
                 // Get command from deps config
@@ -192,15 +202,20 @@ export async function deploy_dir(options,dir,exclude,files,shell,dstDir,user,hos
         src=files.map(f=>src+f)
         console.log('Multiple files:',src);
     }
-    if(user) user += '@'
-    let dst=`${user||''}${host}:`
+    let dst=''
+    if(host != 'localhost') {
+        if(user) user += '@'
+        dst=`${user||''}${host}:`
+    }
     dst += dstDir
     if(!dst.endsWith('/')) dst += '/'
 
     console.log('Deploying',src, 'to', dst);
     if(exclude) console.log('Excluding',exclude);
 
-    const r=Rsync().set('rsync-path',`mkdir -p ${dstDir} && rsync`).shell(shell).exclude(exclude||[]).flags(options.rsyncFlags).source(src).destination(dst)
+    let r=Rsync()
+    if(host != 'localhost') r=r.set('rsync-path',`mkdir -p ${dstDir} && rsync`).shell(shell)
+    r=r.exclude(exclude||[]).flags(options.rsyncFlags).source(src).destination(dst)
     if(options.delete) {
         r.delete()
     }
