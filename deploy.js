@@ -2,6 +2,7 @@ import simpleGit, {CleanOptions} from 'simple-git'
 import Rsync from 'rsync'
 import shelljs from 'shelljs'
 import readline from 'node:readline/promises'
+import {posix} from 'node:path'
 
 const default_options = {
     baseDir: process.cwd(),
@@ -43,6 +44,42 @@ const flags={
     depsGit:true,
     delete:false,
     inquire:false,
+}
+
+const erikApiDevDestinations = new Set([
+    '/var/lib/pods/erik-api/src/current',
+    '/var/lib/pods/erik-api/src/static',
+])
+const erikApiDevHost = 'runner@34.51.246.205'
+const erikApiOrigin = /^(?:git@github\.com:|https:\/\/github\.com\/)helloerik-ai\/api(?:\.git)?$/
+class DeploymentPolicyError extends Error {}
+
+async function requireCurrentErikApiMain(baseDir, user, host, dstDir, gitOptions) {
+    const deploymentHost = user ? `${user}@${host}` : host
+    if (deploymentHost !== erikApiDevHost || !erikApiDevDestinations.has(posix.normalize(dstDir))) return
+    try {
+        const sourceGit = simpleGit({...gitOptions, baseDir})
+        const origin = (await sourceGit.raw(['remote', 'get-url', 'origin'])).trim()
+        if (!origin || !erikApiOrigin.test(origin)) {
+            throw new DeploymentPolicyError('Refusing api-dev deployment: the checkout origin is not helloerik-ai/api')
+        }
+
+        try {
+            await sourceGit.fetch('origin', 'main')
+        } catch {
+            throw new DeploymentPolicyError('Refusing api-dev deployment: could not freshly fetch origin/main')
+        }
+
+        const fetchedMain = await sourceGit.revparse(['FETCH_HEAD'])
+        const deployedCommit = await sourceGit.revparse(['HEAD'])
+        const mergeBase = (await sourceGit.raw(['merge-base', fetchedMain, deployedCommit])).trim()
+        if (mergeBase !== fetchedMain) {
+            throw new DeploymentPolicyError(`Refusing api-dev deployment: commit ${deployedCommit.slice(0, 12)} does not contain freshly fetched origin/main ${fetchedMain.slice(0, 12)}`)
+        }
+    } catch (error) {
+        if (error instanceof DeploymentPolicyError) throw error
+        throw new DeploymentPolicyError('Refusing api-dev deployment: could not verify the checkout commit against origin/main')
+    }
 }
 
 function getOpt(opts,dicts,default_val) {
@@ -131,6 +168,8 @@ export async function deploy({args, options, callback, baseDir,gitOptions=defaul
     const user=templConfig.user??(app?`user_${app}`:'')
     const host=templConfig.host
 
+    await requireCurrentErikApiMain(baseDir, user, host, dstDir, gitOptions)
+
     options=Object.assign({
         rsyncFlags:templConfig.rsyncFlags||'azh',
         skipRsync:templConfig.skip_rsync||templConfig.skipRsync,
@@ -155,6 +194,7 @@ export async function deploy({args, options, callback, baseDir,gitOptions=defaul
                 // If files are given as option, don't exclude anything
                 if(options.depsFiles) exclude=[]
 
+                await requireCurrentErikApiMain(baseDir, user, host, dstDir, gitOptions)
                 await deploy_dir(options,dir,exclude,files,shell,dstDir,user,host)
                 // Get command from deps config
                 let ssh_cmd=getOpt(['ssh_cmd'],[dep_options])
@@ -164,6 +204,7 @@ export async function deploy({args, options, callback, baseDir,gitOptions=defaul
                     await deploy_actions(options,ssh_cmd,shell,user,host,dstDir)
                 }
             } catch(e) {
+                if (e instanceof DeploymentPolicyError) throw e
                 console.error('Failed to deploy dependecy',dep);
                 console.error(e.message);
                 console.error('Skipping');

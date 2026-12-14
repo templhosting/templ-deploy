@@ -43,6 +43,10 @@ npm run deploy main
 ```
 will deploy the local dir named 'dist' to the given host under the default 'app_1234' directory. 
 
+## Protected api-dev targets
+
+Deployments to Erik's api-dev runner and its API or static-file destination have an external source check in this CLI. Before transferring either target, the CLI requires the checkout origin to be `helloerik-ai/api`, freshly fetches `origin/main`, and refuses unless that fetched commit is an ancestor of the checkout's exact `HEAD`. This remains effective when an old task branch has no corresponding check in its own package scripts.
+
 The config file can contain any number of "templs". If no argument is given on command line, the name of the currently checked out git-branch will be used. In other words: ```npm run deploy``` is equivalent to ```npm run deploy $(git branch --show-current)```.
 
 ## Configuration options
